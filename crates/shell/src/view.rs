@@ -184,6 +184,11 @@ impl ScriptView {
     /// the element identities — and swaps only what the script produced. The
     /// description that the old instance built is now meaningless, so the view
     /// is invalidated with it.
+    #[cfg(test)]
+    pub(crate) fn reload_error(&self) -> Option<&str> {
+        self.reload_error.as_deref()
+    }
+
     /// Records, or clears, why the latest reload of this view's source failed.
     pub(crate) fn set_reload_error(&mut self, message: Option<String>, cx: &mut Context<Self>) {
         if self.reload_error != message {

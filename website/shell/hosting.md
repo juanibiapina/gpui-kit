@@ -216,6 +216,14 @@ runtime.watch(&root, window, cx)?.forget();
 
 A reload re-reads **every** module, entry point included — a hot-reload that quietly served a stale import would be worse than none, because it looks like it worked. It does all of its fallible work before touching the live View: if the new code fails to load, the previous View keeps running, the error goes to `tracing`, and a toast with a stable id reports it in the window. The next successful reload retracts that toast.
 
+A host that decides for itself when new source goes live calls the reload directly, with no watcher:
+
+```rust
+runtime.reload(&root, window, cx)?;
+```
+
+This suits a host that installs applications for someone else to use, where a save in progress must not reach the running window. The outcome is the watcher's: a failed reload keeps the previous View and reports the failure on it, and the error is also returned, so the host can answer whoever asked.
+
 The View survives a reload. `ScriptView::replace_object` swaps what the script produced while keeping the entity, and with it the window, the focus and the element identities.
 
 Plugin unload is a stronger lifecycle boundary than removing one View: the manager cancels every outstanding task carrying that plugin's `Policy`, including owner-less work, before dropping the plugin. No continuation may retain or exercise an unloaded plugin's authority.

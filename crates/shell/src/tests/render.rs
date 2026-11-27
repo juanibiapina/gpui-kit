@@ -6377,6 +6377,109 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// A host that decides for itself when new source goes live reloads on demand.
+///
+/// The watcher reloads on every save, which suits the person editing. A host
+/// that installs applications for someone else to use wants the opposite: the
+/// running window changes when the host says so, and at no other time. A
+/// reload that fails keeps the last good view under the same failure surface
+/// the watcher uses, and hands the error back so the host can report it.
+#[gpui::test]
+fn a_host_reloads_a_mounted_application_on_demand(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    let directory = std::env::temp_dir().join(format!(
+        "gpui-shell-reload-on-demand-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a temporary application");
+    let source = |caption: &str| {
+        format!(
+            "import {{ View }} from \"gpui-kit\";\n\
+             import {{ v_flex }} from \"gpui-base\";\n\
+             export default class Panel extends View {{\n\
+               render() {{ return v_flex().child(\"{caption}\"); }}\n\
+             }}\n"
+        )
+    };
+    let write = |contents: &str| {
+        std::fs::write(directory.join("main.js"), contents).expect("writing main.js")
+    };
+    write(&source("before"));
+
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let root = context
+        .update(|window, cx| runtime.try_load(&directory, window, cx))
+        .expect("load");
+    let view = context.update(|_, cx| {
+        root.read(cx)
+            .application()
+            .expect("a mounted application")
+            .view
+            .clone()
+    });
+    let description = |context: &mut VisualTestContext| {
+        draw(context, &view);
+        context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+    assert!(description(&mut context).contains("before"));
+
+    // A save alone changes nothing: nobody asked.
+    write(&source("after"));
+    assert!(description(&mut context).contains("before"));
+
+    context
+        .update(|window, cx| runtime.reload(&root, window, cx))
+        .expect("reload");
+    assert!(
+        description(&mut context).contains("after"),
+        "the reload should have reached the view: {}",
+        description(&mut context)
+    );
+
+    write("this is not javascript (");
+    let error = context
+        .update(|window, cx| runtime.reload(&root, window, cx))
+        .expect_err("broken source must not reload");
+    assert!(format!("{error:#}").contains("main.js"), "{error:#}");
+    assert!(
+        description(&mut context).contains("after"),
+        "a failed reload must keep the last good view"
+    );
+    assert!(
+        context.update(|_, cx| view.read(cx).reload_error().is_some()),
+        "a failed reload is shown on the view"
+    );
+
+    write(&source("mended"));
+    context
+        .update(|window, cx| runtime.reload(&root, window, cx))
+        .expect("reload after the fix");
+    assert!(description(&mut context).contains("mended"));
+    assert!(
+        context.update(|_, cx| view.read(cx).reload_error().is_none()),
+        "a good reload clears the failure"
+    );
+
+    let other = ShellRuntime::new_isolated().expect("another runtime");
+    let refused = context
+        .update(|window, cx| other.reload(&root, window, cx))
+        .expect_err("a runtime must not reload another runtime's application");
+    assert!(refused.to_string().contains("different gpui-shell runtime"));
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// Replacement init runs before the root swaps its object, so nested creation
 /// must take provenance from the replacement object rather than the old root.
 /// Committing the reload retires the old child's snapshots and token alias.

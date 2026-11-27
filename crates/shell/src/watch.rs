@@ -364,19 +364,7 @@ impl Watcher {
                 }
 
                 let reached = handle.update(cx, |_, window, cx| {
-                    let failure = match reload(&runtime, &view, &directory, &entry, window, cx) {
-                        Ok(()) => {
-                            tracing::info!("reloaded {}", directory.display());
-                            None
-                        }
-                        // `{error:#}` keeps the `anyhow` context chain, which is what
-                        // names the file and the stage that failed.
-                        Err(error) => {
-                            tracing::error!("reload failed: {error:#}");
-                            Some(reload_failure_message(&error))
-                        }
-                    };
-                    view.update(cx, |view, cx| view.set_reload_error(failure, cx));
+                    let _ = reload_and_report(&runtime, &view, &directory, &entry, window, cx);
                 });
 
                 if reached.is_err() {
@@ -413,21 +401,49 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Watcher> {
-        let (view, application_root, entry) = {
-            let root = root.read(cx);
-            let application = root
-                .application()
-                .context("this ShellRoot does not contain a loaded script application")?;
-            (
-                application.view.clone(),
-                application.root.clone(),
-                application.entry.clone(),
-            )
-        };
-        if !Rc::ptr_eq(&view.read(cx).runtime(), self) {
+        let (view, application_root, entry) = self.mounted(root, cx)?;
+        Watcher::start(self, &view, application_root, entry, window, cx)
+    }
+
+    /// Reloads an application previously mounted with [`Self::load`] or
+    /// [`Self::try_load`] from its source, now.
+    ///
+    /// For a host that decides for itself when new source goes live, where
+    /// [`Self::watch`] decides on every save. The outcome is the watcher's:
+    /// a reload that fails keeps the last good view running and shows why on
+    /// the view, and the next one that succeeds clears it. The error is also
+    /// returned, so the host can report it where the request came from.
+    ///
+    /// Like [`Self::watch`] it reads the root, so the caller must not already
+    /// be holding it.
+    pub fn reload(
+        self: &Rc<Self>,
+        root: &Entity<ShellRoot>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        let (view, application_root, entry) = self.mounted(root, cx)?;
+        reload_and_report(self, &view, &application_root, &entry, window, cx)
+    }
+
+    /// The view, directory and entry of an application this runtime mounted.
+    fn mounted(
+        self: &Rc<Self>,
+        root: &Entity<ShellRoot>,
+        cx: &App,
+    ) -> Result<(Entity<ScriptView>, PathBuf, String)> {
+        let root = root.read(cx);
+        let application = root
+            .application()
+            .context("this ShellRoot does not contain a loaded script application")?;
+        if !Rc::ptr_eq(&application.view.read(cx).runtime(), self) {
             bail!("this ShellRoot belongs to a different gpui-shell runtime");
         }
-        Watcher::start(self, &view, application_root, entry, window, cx)
+        Ok((
+            application.view.clone(),
+            application.root.clone(),
+            application.entry.clone(),
+        ))
     }
 
     /// Rebuilds the snapshot for an application mounted by [`Self::load`] or
@@ -489,6 +505,33 @@ fn reload_failure_message(error: &anyhow::Error) -> String {
     } else {
         format!("{cause}\n\n{stages}")
     }
+}
+
+/// Reloads, and leaves the outcome on the view: the reason when it failed,
+/// nothing when it worked.
+fn reload_and_report(
+    runtime: &Rc<ShellRuntime>,
+    view: &Entity<ScriptView>,
+    directory: &Path,
+    entry: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
+    let outcome = reload(runtime, view, directory, entry, window, cx);
+    let failure = match &outcome {
+        Ok(()) => {
+            tracing::info!("reloaded {}", directory.display());
+            None
+        }
+        // `{error:#}` keeps the `anyhow` context chain, which is what names
+        // the file and the stage that failed.
+        Err(error) => {
+            tracing::error!("reload failed: {error:#}");
+            Some(reload_failure_message(error))
+        }
+    };
+    view.update(cx, |view, cx| view.set_reload_error(failure, cx));
+    outcome
 }
 
 pub(crate) fn reload(

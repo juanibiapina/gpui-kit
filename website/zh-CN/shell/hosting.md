@@ -202,6 +202,14 @@ runtime.watch(&root, window, cx)?.forget();
 
 一次重载会重新读取**每一个**模块，入口也在内——一个悄悄用了旧 import 的 hot-reload 比没有更糟，因为它看起来是成功的。它会先把所有可能失败的活干完，再去碰活着的那个 View：新代码加载失败时，上一个 View 继续运行，错误进 `tracing`，窗口里由一条固定 id 的 toast 报出来；下一次成功的重载会撤掉这条 toast。
 
+如果由 Host 自己决定新代码何时生效，可以不开监听，直接调用重载：
+
+```rust
+runtime.reload(&root, window, cx)?;
+```
+
+这适合替别人安装应用的 Host：尚未写完的保存不应进入正在运行的窗口。结果与监听一致——重载失败时上一个 View 继续运行，并在 View 上报告失败；错误同时作为返回值交还，Host 可以回复发起请求的一方。
+
 View 本身能挺过重载。`ScriptView::replace_object` 只换掉脚本产出的那部分，实体保留下来，随之保留的还有窗口、焦点与元素身份。
 
 插件 unload 是比移除单个 view 更强的生命周期边界：manager 会在丢弃插件前取消所有携带该插件 `Policy` 的 outstanding task，包括没有 owner 的工作。任何 continuation 都不能继续保留或使用已卸载插件的权限。
